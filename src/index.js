@@ -18,6 +18,14 @@ export class TimeoutError extends Error {
   }
 }
 
+export class DeadlineError extends Error {
+  constructor(totalTimeoutMs) {
+    super(`The operation exceeded its ${totalTimeoutMs}ms total deadline`);
+    this.name = "DeadlineError";
+    this.totalTimeoutMs = totalTimeoutMs;
+  }
+}
+
 export function parseRetryAfter(value, now = Date.now()) {
   if (value == null) return null;
   const text = value.trim();
@@ -53,6 +61,23 @@ function validateTimer(name, value, minimum = 0) {
 
 /** Fetch and decode a JSON response using GET only. */
 export async function getJson(url, options = {}) {
+  const { totalTimeoutMs, signal } = options;
+  if (totalTimeoutMs === undefined) return getJsonAttempts(url, options);
+  validateTimer("totalTimeoutMs", totalTimeoutMs, 1);
+
+  const deadline = new AbortController();
+  const combinedSignal = signal
+    ? AbortSignal.any([signal, deadline.signal])
+    : deadline.signal;
+  const timer = setTimeout(() => deadline.abort(new DeadlineError(totalTimeoutMs)), totalTimeoutMs);
+  try {
+    return await getJsonAttempts(url, { ...options, signal: combinedSignal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function getJsonAttempts(url, options) {
   const {
     signal,
     headers,

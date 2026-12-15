@@ -30,24 +30,28 @@ HTTP service, receives two 503 responses, then succeeds on the third attempt:
 ## Use the client
 
 ```js
-import { getJson, HttpError, TimeoutError } from "./src/index.js";
+import { getJson, HttpError, TimeoutError, DeadlineError } from "./src/index.js";
 
 const controller = new AbortController();
 const data = await getJson("https://example.com/api/items", {
   signal: controller.signal,
   maxAttempts: 3,
-  timeoutMs: 5000
+  timeoutMs: 5000,
+  totalTimeoutMs: 8000
 });
 ```
 
 `getJson` returns the decoded value. An unsuccessful HTTP response produces an
 `HttpError` with `status` and `url`. An attempt deadline produces a `TimeoutError`.
-Caller cancellation preserves the caller's abort reason.
+An optional overall budget produces a `DeadlineError` when the entire operation
+runs out of time, including retry waits. Caller cancellation preserves the
+caller's abort reason.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `maxAttempts` | `3` | Total attempts, including the first; between 1 and 10 |
 | `timeoutMs` | `5000` | Deadline per attempt, including reading the JSON body |
+| `totalTimeoutMs` | none | Optional deadline for the entire call, including retry waits |
 | `baseDelayMs` | `200` | Initial exponential backoff ceiling |
 | `maxDelayMs` | `2000` | Largest permitted wait between attempts |
 | `signal` | none | Cancels a request or a retry wait |
@@ -66,9 +70,9 @@ Caller cancellation preserves the caller's abort reason.
 ## Design boundaries
 
 GET is the only supported method; retrying writes needs a separate idempotency
-policy. Timeouts apply to each attempt, not the entire operation. Use the caller's
-abort signal when the operation needs an overall deadline. Redirect behavior is
-Fetch's default. Responses are decoded in memory; this is not a streaming client
+policy. `timeoutMs` applies to each attempt; `totalTimeoutMs` bounds the complete
+operation. The caller's abort signal remains available for cancellation.
+Redirect behavior is Fetch's default. Responses are decoded in memory; this is not a streaming client
 or a response-size limiter.
 
 Tests cover transient failures, retry budgets, rate-limit headers, cancellation
