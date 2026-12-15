@@ -1,0 +1,14 @@
+{
+  "name": "resilient-json-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "A small JSON GET client with bounded retries, timeouts, and cancellation",
+  "exports": "./src/index.js",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test",
+    "demo": "node examples/local-demo.js"
+  },
+  "license": "MIT"
+}
