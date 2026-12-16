@@ -79,6 +79,14 @@ It is a retry plan notification, not a guarantee of another attempt: cancellatio
 or a deadline may still prevent it. The client does not log automatically, and
 the observer's URL can contain application query parameters.
 
+Abort boundaries also bound waiting for injected Fetch, body-decoding, sleep,
+and observer promises that ignore cancellation. Late rejections are observed,
+and a late Fetch response has its body cancelled. This stops the client from
+waiting; it cannot force arbitrary adapter code or external side effects to stop.
+Adapters should still honor the signal to release their own resources promptly.
+Retry waits and observers use caller/overall cancellation; they do not consume
+the per-attempt timer, which covers Fetch, body reading, and response cleanup.
+
 GET is the only supported method; retrying writes needs a separate idempotency
 policy. `timeoutMs` applies to each attempt; `totalTimeoutMs` bounds the complete
 operation. The caller's abort signal remains available for cancellation.

@@ -34,14 +34,20 @@ export class ResponseSizeError extends Error {
   }
 }
 
-async function readBoundedJson(response, maxResponseBytes) {
+function discard(work) {
+  try { Promise.resolve(work()).catch(() => {}); } catch { /* Cleanup must not hide the original failure. */ }
+}
+
+async function readBoundedJson(response, maxResponseBytes, signal) {
   const declared = response.headers.get("content-length");
   if (declared != null && /^\d+$/.test(declared) && Number(declared) > maxResponseBytes) {
-    try { await response.body?.cancel(); } catch { /* Preserve the size error. */ }
+    discard(() => response.body?.cancel());
     throw new ResponseSizeError(maxResponseBytes);
   }
   const reader = response.body?.getReader();
   if (!reader) return JSON.parse("");
+  const onAbort = () => discard(() => reader.cancel());
+  signal.addEventListener("abort", onAbort, { once: true });
   const chunks = [];
   let bytes = 0;
   try {
@@ -49,13 +55,14 @@ async function readBoundedJson(response, maxResponseBytes) {
       const { done, value } = await reader.read();
       if (done) break;
       if (value.byteLength > maxResponseBytes - bytes) {
-        try { await reader.cancel(); } catch { /* Preserve the size error. */ }
+        discard(() => reader.cancel());
         throw new ResponseSizeError(maxResponseBytes);
       }
       bytes += value.byteLength;
       chunks.push(value);
     }
   } finally {
+    signal.removeEventListener("abort", onAbort);
     reader.releaseLock();
   }
   return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, bytes)));
@@ -92,6 +99,31 @@ function validateTimer(name, value, minimum = 0) {
   if (!Number.isInteger(value) || value < minimum || value > MAX_TIMER_MS) {
     throw new RangeError(`${name} must be an integer from ${minimum} to ${MAX_TIMER_MS}`);
   }
+}
+
+// Bound waiting even when an injected operation does not observe its signal.
+function abortable(work, signal, discardLateValue) {
+  signal?.throwIfAborted();
+  if (!signal) return Promise.resolve().then(work);
+  return new Promise((resolve, reject) => {
+    const cleanup = () => signal.removeEventListener("abort", onAbort);
+    const onAbort = () => { cleanup(); reject(signal.reason); };
+    signal.addEventListener("abort", onAbort, { once: true });
+    Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return work();
+    }).then(value => {
+      cleanup();
+      if (signal.aborted) {
+        // A late Fetch response still owns a body that should be released.
+        Promise.resolve().then(() => discardLateValue?.(value)).catch(() => {});
+        reject(signal.reason);
+      } else resolve(value);
+    }, error => {
+      cleanup();
+      reject(signal.aborted ? signal.reason : error);
+    });
+  });
 }
 
 /** Fetch and decode a JSON response using GET only. */
@@ -161,19 +193,19 @@ async function getJsonAttempts(url, options) {
     let retryAfter = null;
 
     try {
-      const response = await fetchImpl(target, {
+      const response = await abortable(() => fetchImpl(target, {
         method: "GET",
         headers: requestHeaders,
         signal: controller.signal
-      });
+      }), controller.signal, response => response.body?.cancel());
       if (!response.ok) {
         retryAfter = parseRetryAfter(response.headers.get("retry-after"), now());
         // Release the unsuccessful response without buffering its body.
-        try { await response.body?.cancel(); } catch { /* Preserve the HTTP error. */ }
+        try { await abortable(() => response.body?.cancel(), controller.signal); } catch { /* Preserve the HTTP error unless aborted. */ }
         throw new HttpError(response, target);
       }
       readingBody = true;
-      return await (maxResponseBytes === undefined ? response.json() : readBoundedJson(response, maxResponseBytes));
+      return await abortable(() => maxResponseBytes === undefined ? response.json() : readBoundedJson(response, maxResponseBytes, controller.signal), controller.signal);
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       failure = controller.signal.aborted ? controller.signal.reason : error;
@@ -199,9 +231,9 @@ async function getJsonAttempts(url, options) {
     if (waitMs > maxDelayMs) throw failure;
     signal?.throwIfAborted();
     if (onRetry) {
-      await onRetry(Object.freeze({ attempt, nextAttempt: attempt + 1, delayMs: waitMs, error: failure, url: String(target) }));
+      await abortable(() => onRetry(Object.freeze({ attempt, nextAttempt: attempt + 1, delayMs: waitMs, error: failure, url: String(target) })), signal);
       signal?.throwIfAborted();
     }
-    await sleepImpl(waitMs, signal);
+    await abortable(() => sleepImpl(waitMs, signal), signal);
   }
 }
