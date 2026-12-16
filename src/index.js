@@ -26,6 +26,41 @@ export class DeadlineError extends Error {
   }
 }
 
+export class ResponseSizeError extends Error {
+  constructor(maxResponseBytes) {
+    super(`The response exceeded its ${maxResponseBytes} byte limit`);
+    this.name = "ResponseSizeError";
+    this.maxResponseBytes = maxResponseBytes;
+  }
+}
+
+async function readBoundedJson(response, maxResponseBytes) {
+  const declared = response.headers.get("content-length");
+  if (declared != null && /^\d+$/.test(declared) && Number(declared) > maxResponseBytes) {
+    try { await response.body?.cancel(); } catch { /* Preserve the size error. */ }
+    throw new ResponseSizeError(maxResponseBytes);
+  }
+  const reader = response.body?.getReader();
+  if (!reader) return JSON.parse("");
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value.byteLength > maxResponseBytes - bytes) {
+        try { await reader.cancel(); } catch { /* Preserve the size error. */ }
+        throw new ResponseSizeError(maxResponseBytes);
+      }
+      bytes += value.byteLength;
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return JSON.parse(new TextDecoder().decode(Buffer.concat(chunks, bytes)));
+}
+
 export function parseRetryAfter(value, now = Date.now()) {
   if (value == null) return null;
   const text = value.trim();
@@ -85,6 +120,7 @@ async function getJsonAttempts(url, options) {
     maxAttempts = 3,
     baseDelayMs = 200,
     maxDelayMs = 2000,
+    maxResponseBytes,
     fetchImpl = globalThis.fetch,
     sleepImpl = delay,
     random = Math.random,
@@ -101,6 +137,9 @@ async function getJsonAttempts(url, options) {
   validateTimer("timeoutMs", timeoutMs, 1);
   validateTimer("baseDelayMs", baseDelayMs);
   validateTimer("maxDelayMs", maxDelayMs);
+  if (maxResponseBytes !== undefined && (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1)) {
+    throw new RangeError("maxResponseBytes must be a positive safe integer");
+  }
   if (baseDelayMs > maxDelayMs) throw new RangeError("baseDelayMs exceeds maxDelayMs");
   for (const [name, callback] of Object.entries({ fetchImpl, sleepImpl, random, now })) {
     if (typeof callback !== "function") throw new TypeError(`${name} must be a function`);
@@ -132,7 +171,7 @@ async function getJsonAttempts(url, options) {
         throw new HttpError(response, target);
       }
       readingBody = true;
-      return await response.json();
+      return await (maxResponseBytes === undefined ? response.json() : readBoundedJson(response, maxResponseBytes));
     } catch (error) {
       if (signal?.aborted) throw signal.reason;
       failure = controller.signal.aborted ? controller.signal.reason : error;
