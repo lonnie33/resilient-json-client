@@ -121,6 +121,7 @@ async function getJsonAttempts(url, options) {
     baseDelayMs = 200,
     maxDelayMs = 2000,
     maxResponseBytes,
+    onRetry,
     fetchImpl = globalThis.fetch,
     sleepImpl = delay,
     random = Math.random,
@@ -144,6 +145,7 @@ async function getJsonAttempts(url, options) {
   for (const [name, callback] of Object.entries({ fetchImpl, sleepImpl, random, now })) {
     if (typeof callback !== "function") throw new TypeError(`${name} must be a function`);
   }
+  if (onRetry !== undefined && typeof onRetry !== "function") throw new TypeError("onRetry must be a function");
   const requestHeaders = new Headers(headers);
   if (!requestHeaders.has("accept")) requestHeaders.set("accept", "application/json");
 
@@ -196,6 +198,10 @@ async function getJsonAttempts(url, options) {
     // Never violate the server's minimum delay to fit the local wait budget.
     if (waitMs > maxDelayMs) throw failure;
     signal?.throwIfAborted();
+    if (onRetry) {
+      await onRetry(Object.freeze({ attempt, nextAttempt: attempt + 1, delayMs: waitMs, error: failure, url: String(target) }));
+      signal?.throwIfAborted();
+    }
     await sleepImpl(waitMs, signal);
   }
 }

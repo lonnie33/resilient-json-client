@@ -56,6 +56,7 @@ caller's abort reason.
 | `maxDelayMs` | `2000` | Largest permitted wait between attempts |
 | `signal` | none | Cancels a request or a retry wait |
 | `maxResponseBytes` | none | Optional positive byte limit while reading a successful response body |
+| `onRetry` | none | Optional awaited callback before a retry wait |
 | `headers` | JSON accept header | Additional request headers |
 
 ## Failure policy
@@ -69,6 +70,14 @@ caller's abort reason.
 - Cancel unsuccessful response bodies before another attempt.
 
 ## Design boundaries
+
+`onRetry` receives a frozen `{ attempt, nextAttempt, delayMs, error, url }`
+record only after a retry is permitted by the attempt and wait budgets. It can
+record diagnostics without replacing Fetch or sleep. Async observers are awaited
+before backoff; a thrown or rejected observer stops the operation with that error.
+It is a retry plan notification, not a guarantee of another attempt: cancellation
+or a deadline may still prevent it. The client does not log automatically, and
+the observer's URL can contain application query parameters.
 
 GET is the only supported method; retrying writes needs a separate idempotency
 policy. `timeoutMs` applies to each attempt; `totalTimeoutMs` bounds the complete
