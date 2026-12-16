@@ -55,6 +55,7 @@ caller's abort reason.
 | `baseDelayMs` | `200` | Initial exponential backoff ceiling |
 | `maxDelayMs` | `2000` | Largest permitted wait between attempts |
 | `signal` | none | Cancels a request or a retry wait |
+| `maxResponseBytes` | none | Optional positive byte limit while reading a successful response body |
 | `headers` | JSON accept header | Additional request headers |
 
 ## Failure policy
@@ -72,8 +73,14 @@ caller's abort reason.
 GET is the only supported method; retrying writes needs a separate idempotency
 policy. `timeoutMs` applies to each attempt; `totalTimeoutMs` bounds the complete
 operation. The caller's abort signal remains available for cancellation.
-Redirect behavior is Fetch's default. Responses are decoded in memory; this is not a streaming client
-or a response-size limiter.
+Redirect behavior is Fetch's default. Responses are decoded in memory. Set
+`maxResponseBytes` when the service should not be allowed to buffer an unbounded
+response. The client counts delivered body bytes (after Fetch decompression),
+checks the actual stream even when Content-Length is absent or inaccurate, and
+cancels oversized bodies with `ResponseSizeError`. Size failures are not retried.
+Without this option, Fetch's normal JSON decoding remains unchanged. This is not
+a streaming JSON parser; the upstream stream can allocate a chunk before the
+client checks its size.
 
 Tests cover transient failures, retry budgets, rate-limit headers, cancellation
 during backoff, timeout during body decoding, malformed JSON, and a real local
